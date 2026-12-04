@@ -946,7 +946,7 @@ async function viewDistribuicao(page) {
         <button class="btn ghost sm" id="d-massa-limpar">Limpar seleção</button>
       </div>
       <div class="table-wrap"><table class="d-tabela">
-        <thead><tr><th class="d-sel"><input type="checkbox" id="d-todos" title="Marcar todos da lista"></th><th>Atendente</th><th>Status</th><th>Abertos por equipe</th><th class="right">Abertos</th><th class="right">Vagas</th><th class="right">Concluídos hoje</th><th class="right">Ações</th></tr></thead>
+        <thead><tr><th class="d-sel"><input type="checkbox" id="d-todos" title="Marcar todos da lista"></th><th>Atendente</th><th>Status</th><th>Abertos por equipe</th><th class="right">Abertos</th><th class="right">Vagas</th><th class="right">Ações</th></tr></thead>
         <tbody id="d-tb"></tbody></table></div>`;
     const tb = corpo.querySelector('#d-tb');
     let visiveis = [];
@@ -980,9 +980,8 @@ async function viewDistribuicao(page) {
           <td class="right"><div class="d-carga ${cls}"><div class="d-bar"><i style="width:${pctv}%"></i></div><b class="num">${a.abertas}</b></div>
             <div class="small muted num">${a.pendentes} pend. · ${a.emAtendimento} em atend.</div></td>
           <td class="right num">${a.vagas}</td>
-          <td class="right num">${d.concluidasCarregadas ? a.concluidasHoje : '<span class="muted">…</span>'}</td>
           <td><div class="row-actions"><button class="btn sm" data-equipes="${esc(a.userId)}">Editar equipes</button></div></td></tr>`;
-      }).join('') : '<tr><td colspan="8" class="empty">Nenhum atendente encontrado.</td></tr>';
+      }).join('') : '<tr><td colspan="7" class="empty">Nenhum atendente encontrado.</td></tr>';
       barra();
     };
     linhas();

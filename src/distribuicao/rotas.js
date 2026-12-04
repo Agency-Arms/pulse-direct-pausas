@@ -180,10 +180,10 @@ const csvCelula = (v) => {
 
 rotasAdmin.get('/atendentes.csv', wrap(async (req, res) => {
   const p = await distribuidor().painel();
-  const linhas = [['Atendente', 'E-mail', 'Equipes', 'Online', 'Abertos', 'Abertos por equipe', 'Pendentes', 'Em atendimento', 'Vagas', 'Concluídos hoje']];
+  const linhas = [['Atendente', 'E-mail', 'Equipes', 'Online', 'Abertos', 'Abertos por equipe', 'Pendentes', 'Em atendimento', 'Vagas']];
   for (const a of [...p.atendentes].sort((x, y) => y.abertas - x.abertas || x.nome.localeCompare(y.nome))) {
     linhas.push([a.nome, a.email ?? '', a.equipes.map((e) => e.nome).join(', '), a.online ? 'Sim' : 'Não', a.abertas,
-      a.porEquipe.map((e) => `${e.nome}: ${e.n}`).join(' | '), a.pendentes, a.emAtendimento, a.vagas, a.concluidasHoje]);
+      a.porEquipe.map((e) => `${e.nome}: ${e.n}`).join(' | '), a.pendentes, a.emAtendimento, a.vagas]);
   }
   const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
   res.set('Content-Type', 'text/csv; charset=utf-8');
