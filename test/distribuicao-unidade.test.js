@@ -25,7 +25,7 @@ test('datas: formatos do Pulse Direct (com e sem Z, 6 a 8 casas)', () => {
 // ---------- alocador ----------
 
 const at = (userId, equipes, online = true) => ({ userId, nome: userId, online, equipes: new Set(equipes) });
-const entrada = (p) => ({ fila: [], atendentes: [], carga: new Map(), ultimaEntrega: new Map(), equipesGerenciadas: new Set(['A', 'B']), teto: 15, maxPorAtendente: 50, maxTotal: 1000, ...p });
+const entrada = (p) => ({ fila: [], atendentes: [], carga: new Map(), ultimaEntrega: new Map(), equipesGerenciadas: new Set(['A', 'B']), tetoGeral: 15, teto: 15, maxPorAtendente: 50, maxTotal: 1000, ...p });
 /** carga por atendente e equipe: { ana: 14 } (equipe A) ou { 'ana|B': 3 } */
 const cg = (o) => new Map(Object.entries(o).map(([k, n]) => [k.includes('|') ? k : chaveCarga(k, 'A'), n]));
 const filaDe = (n, equipeId = 'A') => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, equipeId, criadaEm: i }));
@@ -47,19 +47,23 @@ test('alocador: mais antiga primeiro, para o menos carregado; só da equipe e on
   assert.equal(r.semVaga.get('B'), 1);
 });
 
-test('alocador: teto por equipe, contando só as conversas da equipe; equipe fora do sistema é ignorada', () => {
+test('alocador: teto geral soma as equipes; teto da equipe conta só a equipe; equipe fora do sistema é ignorada', () => {
   const fila = [{ id: 'a1', equipeId: 'A', criadaEm: 1 }, { id: 'a2', equipeId: 'A', criadaEm: 2 }, { id: 'b1', equipeId: 'B', criadaEm: 3 }, { id: 'ia', equipeId: 'IA', criadaEm: 0 }];
-  // 14 em A (teto 15): recebe só 1 de A; B tem teto próprio e só 0 dele → recebe b1
+  // geral 15: 14 em A → recebe só mais 1, de qualquer equipe
   const r = alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B', 'IA'])], carga: cg({ caio: 14 }) }));
-  assert.deepEqual(r.decisoes.map((d) => d.conversaId), ['a1', 'b1']);
-  // B lotado pelo teto dele (2), A livre
-  const r2 = alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B'])], carga: cg({ 'caio|B': 2 }), teto: (e) => ({ B: 2 })[e] ?? 15 }));
+  assert.deepEqual(r.decisoes.map((d) => d.conversaId), ['a1']);
+  // conversa de outra equipe (sem ser membro) conta no geral
+  assert.equal(alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B'])], carga: cg({ caio: 5, 'caio|X': 10 }) })).decisoes.length, 0);
+  // piso do total (contagem exata vista no Pulse Direct) também conta
+  assert.equal(alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B'])], carga: cg({ caio: 5 }), cargaTotal: new Map([['caio', 15]]) })).decisoes.length, 0);
+  // geral 30, B com teto 2 (já tem 2): A livre, B lotado
+  const r2 = alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B'])], carga: cg({ 'caio|B': 2 }), tetoGeral: 30, teto: (e) => ({ B: 2 })[e] ?? 30 }));
   assert.deepEqual(r2.decisoes.map((d) => d.conversaId), ['a1', 'a2']);
   assert.equal(r2.semVaga.get('B'), 1);
-  // teto 3 em A: vai até 3 abertas de A e para
-  const r3 = alocar(entrada({ fila: filaDe(10), atendentes: [at('ana', ['A'])], carga: cg({ ana: 1, 'ana|B': 40 }), teto: (e) => (e === 'A' ? 3 : 15) }));
+  // teto 3 em A: vai até 3 abertas de A e para, mesmo com o geral sobrando
+  const r3 = alocar(entrada({ fila: filaDe(10), atendentes: [at('ana', ['A'])], carga: cg({ ana: 1, 'ana|B': 4 }), teto: (e) => (e === 'A' ? 3 : 15) }));
   assert.equal(r3.decisoes.length, 2);
-  assert.equal(r3.decisoes.at(-1).cargaAntes, 2);
+  assert.deepEqual([r3.decisoes.at(-1).cargaAntes, r3.decisoes.at(-1).totalAntes], [2, 6]);
 });
 
 test('alocador: escolhe quem tem menos abertas NA equipe; empate desempata pelo total', () => {

@@ -100,7 +100,7 @@ caso('ações do admin: incluir equipe, mudar equipes de alguém, ligar/desligar
   assert.equal(r.status, 400);
   r = await chamar(cookie, '/admin/distribuicao/config', { method: 'PUT', body: { teto: 999 } });
   assert.equal(r.status, 400);
-  assert.match((await r.json()).error, /Teto padrão por atendente/);
+  assert.match((await r.json()).error, /Teto geral por atendente/);
   r = await chamar(cookie, '/admin/distribuicao/ligar', { method: 'POST', body: { ligado: true } });
   assert.equal((await r.json()).ligado, true);
   r = await chamar(cookie, '/admin/distribuicao/ligar', { method: 'POST', body: { ligado: false } });
