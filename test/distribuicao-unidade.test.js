@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inicioDoDia, isoMicros, lerData, lerMicros } from '../src/distribuicao/datas.js';
-import { alocar } from '../src/distribuicao/alocador.js';
+import { alocar, chaveCarga } from '../src/distribuicao/alocador.js';
 import { mudancasAtendentes, mudancasEquipes } from '../src/distribuicao/mudancas.js';
 import { AtribuicaoBloqueada, ClientePulse, ErroPulse, Limitador, enderecosPulse } from '../src/distribuicao/pulse.js';
 
@@ -26,10 +26,12 @@ test('datas: formatos do Pulse Direct (com e sem Z, 6 a 8 casas)', () => {
 
 const at = (userId, equipes, online = true) => ({ userId, nome: userId, online, equipes: new Set(equipes) });
 const entrada = (p) => ({ fila: [], atendentes: [], carga: new Map(), ultimaEntrega: new Map(), equipesGerenciadas: new Set(['A', 'B']), teto: 15, maxPorAtendente: 50, maxTotal: 1000, ...p });
+/** carga por atendente e equipe: { ana: 14 } (equipe A) ou { 'ana|B': 3 } */
+const cg = (o) => new Map(Object.entries(o).map(([k, n]) => [k.includes('|') ? k : chaveCarga(k, 'A'), n]));
 const filaDe = (n, equipeId = 'A') => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, equipeId, criadaEm: i }));
 
 test('alocador: completa até o teto (14 → recebe 1, 10 → recebe 5) e nunca passa', () => {
-  const r = alocar(entrada({ fila: filaDe(20), atendentes: [at('ana', ['A']), at('bia', ['A'])], carga: new Map([['ana', 14], ['bia', 10]]) }));
+  const r = alocar(entrada({ fila: filaDe(20), atendentes: [at('ana', ['A']), at('bia', ['A'])], carga: cg({ ana: 14, bia: 10 }) }));
   assert.equal(r.decisoes.filter((d) => d.userId === 'ana').length, 1);
   assert.equal(r.decisoes.filter((d) => d.userId === 'bia').length, 5);
   assert.equal(r.semVaga.get('A'), 14);
@@ -39,18 +41,32 @@ test('alocador: mais antiga primeiro, para o menos carregado; só da equipe e on
   const r = alocar(entrada({
     fila: [{ id: 'nova', equipeId: 'A', criadaEm: 200 }, { id: 'velha', equipeId: 'A', criadaEm: 100 }, { id: 'b1', equipeId: 'B', criadaEm: 1 }],
     atendentes: [at('ana', ['A']), at('bia', ['A']), at('caio', ['B'], false)],
-    carga: new Map([['ana', 3], ['bia', 1]]), maxTotal: 2,
+    carga: cg({ ana: 3, bia: 1 }), maxTotal: 2,
   }));
   assert.deepEqual(r.decisoes.map((d) => [d.conversaId, d.userId]), [['velha', 'bia'], ['nova', 'bia']]);
   assert.equal(r.semVaga.get('B'), 1);
 });
 
-test('alocador: teto único para quem está em duas equipes; equipe fora do sistema é ignorada', () => {
-  const r = alocar(entrada({
-    fila: [{ id: 'a1', equipeId: 'A', criadaEm: 1 }, { id: 'b1', equipeId: 'B', criadaEm: 2 }, { id: 'ia', equipeId: 'IA', criadaEm: 0 }],
-    atendentes: [at('caio', ['A', 'B', 'IA'])], carga: new Map([['caio', 14]]),
-  }));
-  assert.deepEqual(r.decisoes.map((d) => d.conversaId), ['a1']);
+test('alocador: teto por equipe, contando só as conversas da equipe; equipe fora do sistema é ignorada', () => {
+  const fila = [{ id: 'a1', equipeId: 'A', criadaEm: 1 }, { id: 'a2', equipeId: 'A', criadaEm: 2 }, { id: 'b1', equipeId: 'B', criadaEm: 3 }, { id: 'ia', equipeId: 'IA', criadaEm: 0 }];
+  // 14 em A (teto 15): recebe só 1 de A; B tem teto próprio e só 0 dele → recebe b1
+  const r = alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B', 'IA'])], carga: cg({ caio: 14 }) }));
+  assert.deepEqual(r.decisoes.map((d) => d.conversaId), ['a1', 'b1']);
+  // B lotado pelo teto dele (2), A livre
+  const r2 = alocar(entrada({ fila, atendentes: [at('caio', ['A', 'B'])], carga: cg({ 'caio|B': 2 }), teto: (e) => ({ B: 2 })[e] ?? 15 }));
+  assert.deepEqual(r2.decisoes.map((d) => d.conversaId), ['a1', 'a2']);
+  assert.equal(r2.semVaga.get('B'), 1);
+  // teto 3 em A: vai até 3 abertas de A e para
+  const r3 = alocar(entrada({ fila: filaDe(10), atendentes: [at('ana', ['A'])], carga: cg({ ana: 1, 'ana|B': 40 }), teto: (e) => (e === 'A' ? 3 : 15) }));
+  assert.equal(r3.decisoes.length, 2);
+  assert.equal(r3.decisoes.at(-1).cargaAntes, 2);
+});
+
+test('alocador: escolhe quem tem menos abertas NA equipe; empate desempata pelo total', () => {
+  const r = alocar(entrada({ fila: filaDe(1), atendentes: [at('ana', ['A', 'B']), at('bia', ['A'])], carga: cg({ ana: 2, 'ana|B': 10, bia: 3 }) }));
+  assert.equal(r.decisoes[0].userId, 'ana');
+  const r2 = alocar(entrada({ fila: filaDe(1), atendentes: [at('ana', ['A', 'B']), at('bia', ['A'])], carga: cg({ ana: 2, 'ana|B': 10, bia: 2 }) }));
+  assert.equal(r2.decisoes[0].userId, 'bia');
 });
 
 test('alocador: empate vai para quem recebeu há mais tempo; limite por ciclo e pares bloqueados', () => {

@@ -1,16 +1,25 @@
 /**
  * Regra de distribuição (função pura, sem rede nem banco):
- * conversa mais antiga da fila → atendente ONLINE daquela equipe com MAIS vagas
- * (menos conversas abertas). Empate → quem recebeu há mais tempo.
- * Quem está em várias equipes tem um teto só, somando tudo.
+ * conversa mais antiga da fila → atendente ONLINE daquela equipe com MAIS vagas NAQUELA equipe
+ * (menos conversas abertas dela). Empate → menos abertas no total → quem recebeu há mais tempo.
+ * O teto é por equipe (fila): quem está em várias equipes tem um teto em cada uma, contado só com
+ * as conversas daquela equipe.
  *
  * entrada: { fila: [{id, equipeId, criadaEm}], atendentes: [{userId, nome, online, equipes: Set}],
- *            carga: Map(userId→n), ultimaEntrega: Map(userId→ms), equipesGerenciadas: Set,
- *            teto, maxPorAtendente, maxTotal, bloqueado?(conversaId, userId) }
+ *            carga: Map(chaveCarga(userId, equipeId)→n), ultimaEntrega: Map(userId→ms), equipesGerenciadas: Set,
+ *            teto: número ou (equipeId)→número, maxPorAtendente, maxTotal, bloqueado?(conversaId, userId) }
  * saída: { decisoes: [{conversaId, equipeId, userId, cargaAntes}], semVaga: Map(equipeId→n) }
  */
+export const chaveCarga = (userId, equipeId) => `${userId}|${equipeId ?? ''}`;
+
 export function alocar(e) {
   const carga = new Map(e.carga);
+  const tetoDe = typeof e.teto === 'function' ? e.teto : () => e.teto;
+  const total = new Map();
+  for (const [chave, n] of carga) {
+    const u = chave.slice(0, chave.lastIndexOf('|'));
+    total.set(u, (total.get(u) ?? 0) + n);
+  }
   const recebidas = new Map();
   const decisoes = [];
   const semVaga = new Map();
@@ -21,29 +30,34 @@ export function alocar(e) {
 
   for (const item of fila) {
     if (decisoes.length >= e.maxTotal) break;
+    const teto = tetoDe(item.equipeId);
+    const naEquipe = (u) => carga.get(chaveCarga(u, item.equipeId)) ?? 0;
     let escolhido = null;
     for (const a of e.atendentes) {
       if (!a.online || !a.equipes.has(item.equipeId)) continue;
-      if ((carga.get(a.userId) ?? 0) >= e.teto) continue;
+      if (naEquipe(a.userId) >= teto) continue;
       if ((recebidas.get(a.userId) ?? 0) >= e.maxPorAtendente) continue;
       if (e.bloqueado?.(item.id, a.userId)) continue;
-      if (!escolhido || melhor(a, escolhido, carga, e.ultimaEntrega)) escolhido = a;
+      if (!escolhido || melhor(a, escolhido, naEquipe, total, e.ultimaEntrega)) escolhido = a;
     }
     if (!escolhido) {
       semVaga.set(item.equipeId, (semVaga.get(item.equipeId) ?? 0) + 1);
       continue;
     }
-    const antes = carga.get(escolhido.userId) ?? 0;
+    const antes = naEquipe(escolhido.userId);
     decisoes.push({ conversaId: item.id, equipeId: item.equipeId, userId: escolhido.userId, cargaAntes: antes });
-    carga.set(escolhido.userId, antes + 1);
+    carga.set(chaveCarga(escolhido.userId, item.equipeId), antes + 1);
+    total.set(escolhido.userId, (total.get(escolhido.userId) ?? 0) + 1);
     recebidas.set(escolhido.userId, (recebidas.get(escolhido.userId) ?? 0) + 1);
   }
   return { decisoes, semVaga };
 }
 
-function melhor(a, b, carga, ultima) {
-  const ca = carga.get(a.userId) ?? 0, cb = carga.get(b.userId) ?? 0;
+function melhor(a, b, naEquipe, total, ultima) {
+  const ca = naEquipe(a.userId), cb = naEquipe(b.userId);
   if (ca !== cb) return ca < cb;
+  const ta = total.get(a.userId) ?? 0, tb = total.get(b.userId) ?? 0;
+  if (ta !== tb) return ta < tb;
   const ua = ultima.get(a.userId) ?? 0, ub = ultima.get(b.userId) ?? 0;
   if (ua !== ub) return ua < ub;
   return a.nome.localeCompare(b.nome) < 0;

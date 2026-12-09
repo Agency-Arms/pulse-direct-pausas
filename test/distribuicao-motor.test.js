@@ -75,6 +75,69 @@ caso('ligada: completa até 15, mais antiga primeiro, sem nenhuma entrega errada
   }
 });
 
+/** Ana atende Exames (A) e Cirurgia (B); Cirurgia tem 5 na fila. */
+function duasFilas(p) {
+  base(p);
+  p.agentes.get('ana').equipes = ['A', 'B'];
+  for (let i = 0; i < 5; i++) p.novaConversa({ departmentId: 'B' });
+}
+
+caso('teto por fila: cada equipe conta só as conversas dela, com o teto dela', async () => {
+  const c = await cenario({ configurar: duasFilas });
+  try {
+    await c.config({ ligado: true, equipes: { A: true, B: true } });
+    await assert.rejects(c.d.configurarEquipe('B', { teto: 0 }, 'Admin'), /Teto da equipe/);
+    await c.d.configurarEquipe('B', { teto: 3 }, 'Admin');
+    c.pulse.tetos.B = 3;
+    assert.deepEqual((await c.d.lerConfig()).tetos, { B: 3 });
+    assert.ok(c.tipos().includes('gestao_equipe'));
+    await c.d.ciclo({ origem: 'manual' });
+    assert.deepEqual(c.pulse.violacoes, []);
+    // Exames: Ana 14 → 15 (teto padrão); Cirurgia: Ana 0 → 3 (teto da equipe), sem somar uma na outra
+    assert.equal(c.pulse.abertasNaEquipe('ana', 'A'), 15);
+    assert.equal(c.pulse.abertasNaEquipe('ana', 'B'), 3);
+    assert.equal(c.pulse.abertasDe('ana'), 18, 'passa de 15 no total: o teto é por fila');
+    assert.equal(c.pulse.abertasDe('bia'), 15);
+    const p = await c.d.painel();
+    const b = p.equipes.find((e) => e.id === 'B');
+    assert.deepEqual([b.teto, b.tetoProprio, b.aguardando, b.vagasLivres], [3, true, 2, 0]);
+    assert.deepEqual([p.equipes.find((e) => e.id === 'A').teto, p.equipes.find((e) => e.id === 'A').tetoProprio], [15, false]);
+    const ana = p.atendentes.find((a) => a.userId === 'ana');
+    assert.deepEqual([ana.abertas, ana.vagas, ana.capacidade, ana.acimaDoTeto], [18, 0, 18, false]);
+    // subir o teto da equipe libera as vagas no próximo ciclo
+    await c.d.configurarEquipe('B', { teto: 5 }, 'Admin');
+    c.pulse.tetos.B = 5;
+    await c.d.ciclo({ origem: 'manual' });
+    assert.deepEqual(c.pulse.violacoes, []);
+    assert.equal(c.pulse.abertasNaEquipe('ana', 'B'), 5);
+  } finally {
+    await c.fechar();
+  }
+});
+
+caso('teto por fila: equalização devolve só o excesso da equipe acima do teto dela', async () => {
+  const c = await cenario({
+    configurar: (p) => {
+      base(p);
+      p.agentes.get('ana').equipes = ['A', 'B'];
+      p.agentes.get('bia').equipes = ['A', 'B'];
+      for (let i = 0; i < 5; i++) p.novaConversa({ departmentId: 'B', userId: 'ana', status: 'PENDING' });
+    },
+  });
+  try {
+    await c.config({ ligado: true, equipes: { A: true, B: true }, tetos: { B: 3 } });
+    await c.d.ciclo({ origem: 'manual' });
+    const plano = await c.d.planoEqualizacao();
+    const ana = plano.grupos.find((g) => g.userId === 'ana');
+    assert.equal(ana.motivo, 'acima_do_teto');
+    const pendentesB = [...c.pulse.conversas.values()].filter((x) => x.userId === 'ana' && x.departmentId === 'B').map((x) => x.id);
+    assert.deepEqual(ana.conversas.map((x) => x.conversaId), pendentesB.slice(-2), 'as 2 mais novas de Cirurgia (volta a 3); Exames (15) fica');
+    assert.equal(plano.tetos.B, 3);
+  } finally {
+    await c.fechar();
+  }
+});
+
 caso('ligada: conversa que ganhou dono no meio do caminho não é tomada', async () => {
   const c = await cenario({ configurar: base });
   try {
@@ -152,7 +215,7 @@ caso('gestão: trocar de equipe (tirar de uma e colocar em outra) vale no Pulse 
     await c.d.ciclo({ origem: 'manual' });
     const ana = (await c.d.painel()).atendentes.find((a) => a.userId === 'ana');
     assert.deepEqual(ana.equipes.map((e) => e.nome), ['Cirurgia']);
-    assert.deepEqual(ana.porEquipe, [{ id: 'A', nome: 'Exames', n: 14, membro: false }], 'as conversas abertas continuam com ela');
+    assert.deepEqual(ana.porEquipe, [{ id: 'A', nome: 'Exames', n: 14, teto: 15, membro: false }], 'as conversas abertas continuam com ela');
     assert.ok(c.tipos().includes('atendente_saiu_equipe') && c.tipos().includes('atendente_entrou_equipe'));
     await assert.rejects(c.d.mudarEquipesDoAtendente('ana', { adicionar: ['NAO-EXISTE'] }, 'Admin'), /Equipe não encontrada/);
   } finally {
@@ -186,7 +249,7 @@ caso('ligar/desligar e configurações ficam salvas e registradas, com validaç�
     await c.d.ligar(false, 'Admin');
     assert.equal((await c.d.lerConfig()).ligado, false);
     assert.ok(c.tipos().includes('distribuicao_ligada') && c.tipos().includes('distribuicao_desligada'));
-    await assert.rejects(c.d.salvarConfig({ teto: 0 }, 'Admin'), /Teto por atendente/);
+    await assert.rejects(c.d.salvarConfig({ teto: 0 }, 'Admin'), /Teto padrão por atendente/);
     await c.d.salvarConfig({ teto: 12, maxPorCiclo: 2, alertaFilaMin: 45 }, 'Admin');
     assert.deepEqual((({ teto, maxPorCiclo, alertaFilaMin }) => ({ teto, maxPorCiclo, alertaFilaMin }))(await c.d.lerConfig()), { teto: 12, maxPorCiclo: 2, alertaFilaMin: 45 });
   } finally {
@@ -489,8 +552,8 @@ caso('painel: abertos por equipe (inclusive de equipe da qual não é atendente)
     await c.d.ciclo({ origem: 'manual' });
     const p = await c.d.painel();
     const ana = p.atendentes.find((a) => a.userId === 'ana');
-    assert.deepEqual(ana.porEquipe, [{ id: 'A', nome: 'Exames', n: 14, membro: true }, { id: 'BOT', nome: 'Chatbot', n: 1, membro: false }]);
-    assert.deepEqual([ana.abertas, ana.vagas], [15, 0]);
+    assert.deepEqual(ana.porEquipe, [{ id: 'A', nome: 'Exames', n: 14, teto: 15, membro: true }, { id: 'BOT', nome: 'Chatbot', n: 1, teto: 15, membro: false }]);
+    assert.deepEqual([ana.abertas, ana.vagas], [15, 1], 'teto por equipe: a do Chatbot não conta no teto de Exames');
     const bia = p.atendentes.find((a) => a.userId === 'bia');
     assert.deepEqual([bia.abertas, bia.pendentes, bia.emAtendimento, bia.vagas, bia.concluidasHoje], [10, 4, 6, 5, 3]);
     assert.equal(p.concluidasCarregadas, true);

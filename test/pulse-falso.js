@@ -12,6 +12,8 @@ export class PulseFalso {
   constructor() {
     this.token = 'token-de-teste';
     this.teto = 15;
+    /** Teto por equipe (departmentId → n); sem entrada, vale this.teto. Conta só as abertas da equipe. */
+    this.tetos = {};
     this.agentes = new Map(); // userId → { userId, nome, email, disponivel, equipes: [] }
     this.equipes = new Map(); // id → { id, nome, distribuicao }
     this.conversas = new Map();
@@ -84,6 +86,12 @@ export class PulseFalso {
     Object.assign(c, campos, { updatedAt: this.agora() });
   }
 
+  abertasNaEquipe(userId, equipeId) {
+    let n = 0;
+    for (const c of this.conversas.values()) if (c.userId === userId && c.departmentId === equipeId && ABERTOS.includes(c.status)) n++;
+    return n;
+  }
+
   abertasDe(userId) {
     let n = 0;
     for (const c of this.conversas.values()) if (c.userId === userId && ABERTOS.includes(c.status)) n++;
@@ -139,8 +147,9 @@ export class PulseFalso {
       if (!a.disponivel) this.violacoes.push(`${a.nome} estava offline`);
       if (!c.departmentId || !a.equipes.includes(c.departmentId)) this.violacoes.push(`${a.nome} não é da equipe ${c.departmentId}`);
     }
-    const abertas = this.abertasDe(userId);
-    if (abertas >= this.teto) this.violacoes.push(`${a?.nome ?? userId} já tinha ${abertas} abertas (teto ${this.teto})`);
+    const abertas = this.abertasNaEquipe(userId, c.departmentId);
+    const teto = this.tetos[c.departmentId] ?? this.teto;
+    if (abertas >= teto) this.violacoes.push(`${a?.nome ?? userId} já tinha ${abertas} abertas na equipe ${c.departmentId} (teto ${teto})`);
     this.mudar(c, { userId });
     return [200, this.dto(c)];
   }
