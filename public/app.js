@@ -836,7 +836,7 @@ async function viewDistribuicao(page) {
   document.querySelector('.topbar-inner')?.classList.add('wide');
   page.innerHTML = `
     <div class="page-head"><div><h1>Distribuição automática</h1>
-      <p>Cada atendente puxa da fila das equipes dele, até o teto de conversas abertas de cada fila: <b id="d-teto">15</b> (ajustável por equipe).</p></div>
+      <p>Cada atendente com até <b id="d-teto">15</b> conversas abertas no total, puxando da fila das equipes dele (cada fila pode ter um teto menor).</p></div>
       <div class="d-head-actions"><span class="small muted" id="d-atualizado"></span>
         <button class="btn" id="d-equalizar">Equalizar</button>
         <button class="btn" id="d-config">Configurações</button>
@@ -853,8 +853,7 @@ async function viewDistribuicao(page) {
 
   const drawStatus = () => {
     const d = data;
-    const tetosDiferentes = [...new Set(d.equipes.filter((e) => e.incluida).map((e) => e.teto))].sort((a, b) => a - b);
-    page.querySelector('#d-teto').textContent = tetosDiferentes.length > 1 ? `${tetosDiferentes[0]} a ${tetosDiferentes.at(-1)}` : (tetosDiferentes[0] ?? d.config.teto);
+    page.querySelector('#d-teto').textContent = d.config.teto;
     page.querySelector('#d-atualizado').textContent = d.ultimoCicloOkEm ? `Atualizado ${haQuanto(d.ultimoCicloOkEm)}` : 'Carregando…';
     const ev = d.gatilhos.evento, ag = d.gatilhos.agendador;
     // eventos: estado da assinatura no Pulse Direct (não o horário do último evento: sem conversa nova, não chega evento)
@@ -898,7 +897,7 @@ async function viewDistribuicao(page) {
         + kpi('Online acima do teto', r.onlineAcimaDoTeto, r.onlineAcimaDoTeto ? 'danger' : '')
         + kpi('Concluídos hoje', d.concluidasCarregadas ? r.concluidasHoje : '<small class="muted">carregando…</small>');
     page.querySelector('#d-regra').textContent = `Regra: a conversa mais antiga da fila vai para o atendente online daquela equipe com mais vagas nela (empate: quem recebeu há mais tempo). `
-      + `Contam como abertas as pendentes e as em atendimento, até o atendente finalizar. O teto vale por equipe, contando só as conversas daquela equipe (padrão ${d.config.teto}; muda em Equipes › Gerenciar › Configuração). Só equipes incluídas são distribuídas.`;
+      + `Contam como abertas as pendentes e as em atendimento, até o atendente finalizar. Ninguém recebe acima de ${d.config.teto} no total (somando as equipes) nem acima do teto da equipe, quando ela tem um próprio (Equipes › Gerenciar › Configuração). Só equipes incluídas são distribuídas.`;
     page.querySelector('#d-ligar').onclick = (e) => alternar(e.currentTarget);
     page.querySelector('#d-eventos')?.addEventListener('click', async (e) => {
       if (!(await confirmDialog('Ligar eventos do Pulse Direct', 'O Pulse Direct passa a avisar este sistema a cada conversa nova, atualizada ou encerrada. É o que faz a distribuição rodar sem ninguém com esta tela aberta.', 'Ligar eventos'))) return;
@@ -911,7 +910,7 @@ async function viewDistribuicao(page) {
     const n = data.resumo.equipesIncluidas;
     const ok = ligar
       ? await confirmDialog('Ligar distribuição automática?', n
-        ? `A partir de agora o sistema <b>atribui conversas de verdade</b> no Pulse Direct, nas ${n} equipe(s) incluída(s), respeitando o teto de abertas por atendente de cada equipe. Nessas equipes a distribuição do próprio Pulse Direct é <b>desligada</b> (as duas juntas disputariam a fila). Cada entrega é conferida na hora.`
+        ? `A partir de agora o sistema <b>atribui conversas de verdade</b> no Pulse Direct, nas ${n} equipe(s) incluída(s), até ${data.config.teto} abertas por atendente no total (e o teto de cada equipe, quando houver). Nessas equipes a distribuição do próprio Pulse Direct é <b>desligada</b> (as duas juntas disputariam a fila). Cada entrega é conferida na hora.`
         : 'Nenhuma equipe está incluída ainda: ligada, ela não entrega nada até você incluir uma equipe (aba Equipes › Gerenciar › Configuração).', 'Ligar distribuição', 'primary')
       : await confirmDialog('Desligar distribuição automática?', `O sistema para de atribuir conversas e a distribuição do próprio Pulse Direct é <b>religada</b> nas ${n} equipe(s) incluída(s), para nenhuma fila ficar parada.`, 'Desligar e devolver ao Pulse Direct', 'primary');
     if (!ok) return;
@@ -1097,7 +1096,7 @@ async function viewDistribuicao(page) {
           <td class="right num"><b>${e.aguardando}</b></td>
           <td class="right num">${e.maisAntigaEm ? haQuanto(e.maisAntigaEm).replace('há ', '') : '—'}</td>
           <td class="right num">${e.online}/${e.atendentes}</td>
-          <td class="right num" title="${e.tetoProprio ? 'Teto desta equipe' : 'Teto padrão (Configurações)'}">${e.teto}</td>
+          <td class="right num" title="${e.tetoProprio ? 'Teto desta equipe (vale junto com o teto geral)' : 'Sem teto próprio: vale o teto geral'}">${e.tetoProprio ? e.teto : `<span class="muted">${e.teto}</span>`}</td>
           <td class="right num">${e.vagasLivres}</td>
           <td>${e.alerta ? `<span class="pill over">${esc(e.alerta)}</span>` : ''}</td>
           <td><div class="row-actions"><button class="btn sm" data-equipe="${esc(e.id)}">Gerenciar</button></div></td></tr>`;
@@ -1145,7 +1144,7 @@ async function viewDistribuicao(page) {
         <label class="d-switch-row"><input type="checkbox" id="d-incluir" ${e.incluida ? 'checked' : ''}><span class="d-switch"></span>
           <span><b>Incluir na distribuição automática</b><span class="hint">Com a distribuição ligada, o sistema entrega as conversas da fila desta equipe.</span></span></label>
         <div class="field"><label for="d-teto-eq">Máximo de conversas abertas por atendente nesta equipe</label><input class="input" id="d-teto-eq" type="number" min="1" max="200" value="${e.teto}" required>
-          <span class="hint">Conta só as conversas desta equipe (pendentes + em atendimento). Quem está em outras equipes tem o teto de cada uma à parte.</span></div>
+          <span class="hint">Conta só as conversas desta equipe (pendentes + em atendimento). Vale junto com o teto geral de ${data.config.teto} no total: acima dele ninguém recebe, de nenhuma equipe.</span></div>
         <label class="d-switch-row"><input type="checkbox" id="d-nativa" ${e.distribuicaoNativa ? 'checked' : ''}><span class="d-switch"></span>
           <span><b>Distribuição do próprio Pulse Direct</b><span class="hint">Precisa estar desligada para o sistema assumir a equipe (as duas juntas disputariam a fila).</span></span></label>
         <div class="modal-foot"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
@@ -1259,8 +1258,8 @@ async function viewDistribuicao(page) {
     const m = modal(`
       <div class="modal-head"><h2>Configurações</h2><button class="btn ghost sm" data-close>✕</button></div>
       <form id="f">
-        <div class="field"><label for="c-teto">Teto padrão de conversas abertas por atendente</label><input class="input" id="c-teto" type="number" min="1" max="200" value="${c.teto}" required>
-          <span class="hint">Pendentes + em atendimento, por equipe. Vale para as equipes sem teto próprio (Equipes › Gerenciar › Configuração).</span></div>
+        <div class="field"><label for="c-teto">Teto geral de conversas abertas por atendente</label><input class="input" id="c-teto" type="number" min="1" max="200" value="${c.teto}" required>
+          <span class="hint">Pendentes + em atendimento, somando todas as equipes. Cada equipe pode ter um teto menor (Equipes › Gerenciar › Configuração).</span></div>
         <div class="field"><label for="c-max">Máximo de conversas por atendente a cada ciclo</label><input class="input" id="c-max" type="number" min="1" max="50" value="${c.maxPorCiclo}" required>
           <span class="hint">Evita despejar muitas conversas de uma vez em quem acabou de ficar online.</span></div>
         <div class="field"><label for="c-alerta">Alertar fila esperando há mais de (minutos)</label><input class="input" id="c-alerta" type="number" min="1" max="1440" value="${c.alertaFilaMin}" required></div>
@@ -1280,13 +1279,13 @@ async function viewDistribuicao(page) {
     try { plano = await api('/admin/distribuicao/equalizar'); } catch (err) { m.close(); toast(err.message, 'error'); return; }
     const fora = new Set(); // atendentes desmarcados
     const motivoTxt = (g) => (g.motivo === 'offline' ? `offline há ${g.offlineHoras} h`
-      : g.motivo === 'removido' ? 'usuário removido do Pulse Direct' : 'acima do teto da equipe');
+      : g.motivo === 'removido' ? 'usuário removido do Pulse Direct' : `${g.abertas} abertas (teto geral ${plano.teto} ou da equipe)`);
     const escolhidas = () => plano.grupos.filter((g) => !fora.has(g.userId)).flatMap((g) => g.conversas.map((c) => c.conversaId));
     const ignoradas = plano.ignoradas.reduce((acc, i) => ({ ...acc, [i.detalhe]: (acc[i.detalhe] ?? 0) + 1 }), {});
     const desenhar = () => {
       const n = escolhidas().length;
       m.el.innerHTML = `
-        <div class="modal-head"><div><h2>Equalizar conversas</h2><p class="muted small" style="margin:4px 0 0">Devolve à fila da equipe as conversas <b>pendentes</b> presas com quem está acima do teto de alguma equipe (só as conversas dessa equipe) ou offline há mais de ${plano.horasOffline} h. Conversas em atendimento nunca saem. Depois a distribuição entrega de novo, a mais antiga primeiro, para quem estiver online com vaga.</p></div><button class="btn ghost sm" data-x>✕</button></div>
+        <div class="modal-head"><div><h2>Equalizar conversas</h2><p class="muted small" style="margin:4px 0 0">Devolve à fila da equipe as conversas <b>pendentes</b> presas com quem está acima do teto geral (${plano.teto}) ou do teto de alguma equipe, ou offline há mais de ${plano.horasOffline} h. Conversas em atendimento nunca saem. Depois a distribuição entrega de novo, a mais antiga primeiro, para quem estiver online com vaga.</p></div><button class="btn ghost sm" data-x>✕</button></div>
         ${plano.grupos.length ? `<div class="table-wrap" style="max-height:52vh"><table>
           <thead><tr><th></th><th>Atendente</th><th>Motivo</th><th class="right">Abertas</th><th class="right">Voltam à fila</th><th>Equipes</th></tr></thead>
           <tbody>${plano.grupos.map((g) => `<tr>

@@ -12,7 +12,7 @@ export class PulseFalso {
   constructor() {
     this.token = 'token-de-teste';
     this.teto = 15;
-    /** Teto por equipe (departmentId → n); sem entrada, vale this.teto. Conta só as abertas da equipe. */
+    /** Teto por equipe (departmentId → n), junto com o geral (this.teto); sem entrada, só o geral. */
     this.tetos = {};
     this.agentes = new Map(); // userId → { userId, nome, email, disponivel, equipes: [] }
     this.equipes = new Map(); // id → { id, nome, distribuicao }
@@ -147,6 +147,8 @@ export class PulseFalso {
       if (!a.disponivel) this.violacoes.push(`${a.nome} estava offline`);
       if (!c.departmentId || !a.equipes.includes(c.departmentId)) this.violacoes.push(`${a.nome} não é da equipe ${c.departmentId}`);
     }
+    const total = this.abertasDe(userId);
+    if (total >= this.teto) this.violacoes.push(`${a?.nome ?? userId} já tinha ${total} abertas no total (teto geral ${this.teto})`);
     const abertas = this.abertasNaEquipe(userId, c.departmentId);
     const teto = this.tetos[c.departmentId] ?? this.teto;
     if (abertas >= teto) this.violacoes.push(`${a?.nome ?? userId} já tinha ${abertas} abertas na equipe ${c.departmentId} (teto ${teto})`);

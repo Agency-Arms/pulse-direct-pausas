@@ -2,24 +2,28 @@
  * Regra de distribuição (função pura, sem rede nem banco):
  * conversa mais antiga da fila → atendente ONLINE daquela equipe com MAIS vagas NAQUELA equipe
  * (menos conversas abertas dela). Empate → menos abertas no total → quem recebeu há mais tempo.
- * O teto é por equipe (fila): quem está em várias equipes tem um teto em cada uma, contado só com
- * as conversas daquela equipe.
+ * Dois tetos valem juntos:
+ * - teto GERAL: conversas abertas do atendente somando todas as equipes (padrão 15);
+ * - teto da EQUIPE: só as conversas daquela equipe (sem teto próprio, vale o geral).
  *
  * entrada: { fila: [{id, equipeId, criadaEm}], atendentes: [{userId, nome, online, equipes: Set}],
- *            carga: Map(chaveCarga(userId, equipeId)→n), ultimaEntrega: Map(userId→ms), equipesGerenciadas: Set,
- *            teto: número ou (equipeId)→número, maxPorAtendente, maxTotal, bloqueado?(conversaId, userId) }
- * saída: { decisoes: [{conversaId, equipeId, userId, cargaAntes}], semVaga: Map(equipeId→n) }
+ *            carga: Map(chaveCarga(userId, equipeId)→n), cargaTotal?: Map(userId→n) (piso do total),
+ *            ultimaEntrega: Map(userId→ms), equipesGerenciadas: Set,
+ *            tetoGeral, teto: número ou (equipeId)→número, maxPorAtendente, maxTotal, bloqueado?(conversaId, userId) }
+ * saída: { decisoes: [{conversaId, equipeId, userId, cargaAntes, totalAntes}], semVaga: Map(equipeId→n) }
  */
 export const chaveCarga = (userId, equipeId) => `${userId}|${equipeId ?? ''}`;
 
 export function alocar(e) {
   const carga = new Map(e.carga);
   const tetoDe = typeof e.teto === 'function' ? e.teto : () => e.teto;
+  const tetoGeral = e.tetoGeral ?? Number.POSITIVE_INFINITY;
   const total = new Map();
   for (const [chave, n] of carga) {
     const u = chave.slice(0, chave.lastIndexOf('|'));
     total.set(u, (total.get(u) ?? 0) + n);
   }
+  for (const [u, n] of e.cargaTotal ?? []) if (n > (total.get(u) ?? 0)) total.set(u, n);
   const recebidas = new Map();
   const decisoes = [];
   const semVaga = new Map();
@@ -35,6 +39,7 @@ export function alocar(e) {
     let escolhido = null;
     for (const a of e.atendentes) {
       if (!a.online || !a.equipes.has(item.equipeId)) continue;
+      if ((total.get(a.userId) ?? 0) >= tetoGeral) continue;
       if (naEquipe(a.userId) >= teto) continue;
       if ((recebidas.get(a.userId) ?? 0) >= e.maxPorAtendente) continue;
       if (e.bloqueado?.(item.id, a.userId)) continue;
@@ -45,9 +50,10 @@ export function alocar(e) {
       continue;
     }
     const antes = naEquipe(escolhido.userId);
-    decisoes.push({ conversaId: item.id, equipeId: item.equipeId, userId: escolhido.userId, cargaAntes: antes });
+    const totalAntes = total.get(escolhido.userId) ?? 0;
+    decisoes.push({ conversaId: item.id, equipeId: item.equipeId, userId: escolhido.userId, cargaAntes: antes, totalAntes });
     carga.set(chaveCarga(escolhido.userId, item.equipeId), antes + 1);
-    total.set(escolhido.userId, (total.get(escolhido.userId) ?? 0) + 1);
+    total.set(escolhido.userId, totalAntes + 1);
     recebidas.set(escolhido.userId, (recebidas.get(escolhido.userId) ?? 0) + 1);
   }
   return { decisoes, semVaga };
