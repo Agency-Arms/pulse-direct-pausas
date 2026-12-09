@@ -75,7 +75,7 @@ caso('painel do admin: lê o Pulse Direct, mostra abertos por equipe e começa D
   const p = await r.json();
   assert.equal(p.ligado, false, 'sobe com a distribuição desligada');
   const ana = p.atendentes.find((a) => a.userId === 'ana');
-  assert.deepEqual(ana.porEquipe, [{ id: 'A', nome: 'Exames', n: 5, membro: true }]);
+  assert.deepEqual(ana.porEquipe, [{ id: 'A', nome: 'Exames', n: 5, teto: 15, membro: true }]);
   assert.equal(p.equipes.find((e) => e.id === 'A').aguardando, 3);
   assert.equal(pulse.puts.length, 0);
 });
@@ -100,7 +100,7 @@ caso('ações do admin: incluir equipe, mudar equipes de alguém, ligar/desligar
   assert.equal(r.status, 400);
   r = await chamar(cookie, '/admin/distribuicao/config', { method: 'PUT', body: { teto: 999 } });
   assert.equal(r.status, 400);
-  assert.match((await r.json()).error, /Teto por atendente/);
+  assert.match((await r.json()).error, /Teto padrão por atendente/);
   r = await chamar(cookie, '/admin/distribuicao/ligar', { method: 'POST', body: { ligado: true } });
   assert.equal((await r.json()).ligado, true);
   r = await chamar(cookie, '/admin/distribuicao/ligar', { method: 'POST', body: { ligado: false } });

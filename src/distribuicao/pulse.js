@@ -277,6 +277,29 @@ export class ClientePulse {
     return this.contarConversas([['UserId', userId], ...STATUS_ABERTOS.map((s) => ['Status', s])]);
   }
 
+  /**
+   * Abertas do atendente numa equipe: lista as abertas dele (uma requisição até 100) e conta as da equipe.
+   * Se a lista vier incompleta (totalItems diferente do que veio), falha: na dúvida, não entrega.
+   */
+  async contarAbertasNaEquipe(userId, equipeId, { maxPaginas = 3 } = {}) {
+    let n = 0, vistas = 0, total = null;
+    for (let pagina = 1; pagina <= maxPaginas; pagina++) {
+      const r = await this.chamar('GET', 'chat', '/v2/session', [
+        ['UserId', userId], ...STATUS_ABERTOS.map((s) => ['Status', s]), ['PageSize', '100'],
+        ...(pagina > 1 ? [['PageNumber', String(pagina)]] : []), ['_', String(Date.now())],
+      ]);
+      const itens = (r?.items ?? []).map(conversa);
+      total = r?.totalItems;
+      vistas += itens.length;
+      n += itens.filter((c) => c.equipeId === equipeId).length;
+      if (itens.length < 100) break;
+    }
+    if (typeof total !== 'number' || total !== vistas) {
+      throw new ErroPulse(502, `Contagem inválida do Pulse Direct: vieram ${vistas} de ${JSON.stringify(total)} abertas.`);
+    }
+    return n;
+  }
+
   async obterConversa(id) {
     try {
       // parâmetro "_" evita resposta de cache intermediário

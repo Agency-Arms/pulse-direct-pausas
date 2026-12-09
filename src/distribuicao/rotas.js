@@ -183,7 +183,7 @@ rotasAdmin.get('/atendentes.csv', wrap(async (req, res) => {
   const linhas = [['Atendente', 'E-mail', 'Equipes', 'Online', 'Abertos', 'Abertos por equipe', 'Pendentes', 'Em atendimento', 'Vagas']];
   for (const a of [...p.atendentes].sort((x, y) => y.abertas - x.abertas || x.nome.localeCompare(y.nome))) {
     linhas.push([a.nome, a.email ?? '', a.equipes.map((e) => e.nome).join(', '), a.online ? 'Sim' : 'Não', a.abertas,
-      a.porEquipe.map((e) => `${e.nome}: ${e.n}`).join(' | '), a.pendentes, a.emAtendimento, a.vagas]);
+      a.porEquipe.map((e) => `${e.nome}: ${e.n}${e.teto ? `/${e.teto}` : ''}`).join(' | '), a.pendentes, a.emAtendimento, a.vagas]);
   }
   const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
   res.set('Content-Type', 'text/csv; charset=utf-8');
@@ -208,9 +208,9 @@ rotasAdmin.put('/config', wrap(async (req, res) => {
 }));
 
 rotasAdmin.put('/equipes/:id', wrap(async (req, res) => {
-  const { nome, distribuicaoNativa, incluir } = req.body ?? {};
+  const { nome, distribuicaoNativa, incluir, teto } = req.body ?? {};
   const d = distribuidor();
-  const mudancas = await d.configurarEquipe(req.params.id, { nome, distribuicaoNativa, incluir }, nomeAtor(req.user)).catch((e) => { throw legivel(e); });
+  const mudancas = await d.configurarEquipe(req.params.id, { nome, distribuicaoNativa, incluir, teto }, nomeAtor(req.user)).catch((e) => { throw legivel(e); });
   await audit(req.user.id, null, 'distribuicao_equipe', { equipeId: req.params.id, ...mudancas, incluir });
   await cicloAposMudanca(d);
   res.json({ ok: true });

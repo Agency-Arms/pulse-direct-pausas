@@ -3,14 +3,19 @@
 // estiverem velhos), os eventos de conversa do Pulse Direct (webhook) e um agendador opcional.
 //
 // Regra: a conversa mais antiga da fila vai para o atendente ONLINE daquela equipe com mais vagas.
-// Contam como abertas as pendentes e as em atendimento, até o atendente finalizar. Teto padrão: 15.
+// Contam como abertas as pendentes e as em atendimento, até o atendente finalizar. O teto é por equipe
+// (fila), contando só as conversas daquela equipe; equipe sem teto próprio usa o padrão (15).
 import { randomUUID } from 'node:crypto';
-import { alocar } from './alocador.js';
+import { alocar, chaveCarga } from './alocador.js';
 import { mudancasAtendentes, mudancasEquipes, resumirAtendentes, resumirEquipes } from './mudancas.js';
 import { inicioDoDia } from './datas.js';
 import { AtribuicaoBloqueada, ErroPulse } from './pulse.js';
 
-export const CONFIG_PADRAO = Object.freeze({ ligado: false, teto: 15, maxPorCiclo: 3, alertaFilaMin: 30, equipes: {} });
+export const CONFIG_PADRAO = Object.freeze({ ligado: false, teto: 15, maxPorCiclo: 3, alertaFilaMin: 30, equipes: {}, tetos: {} });
+
+/** Teto de conversas abertas por atendente NA equipe: o da equipe (config.tetos) ou o padrão (config.teto). */
+export const tetoDe = (config, equipeId) => config.tetos?.[equipeId] ?? config.teto;
+const comPadrao = (config) => ({ ...CONFIG_PADRAO, ...(config ?? {}), equipes: { ...(config?.equipes ?? {}) }, tetos: { ...(config?.tetos ?? {}) } });
 
 const FILTROS_ABERTAS = [['Status', 'STARTED'], ['Status', 'PENDING'], ['Status', 'IN_PROGRESS']];
 const DESDE_SEMPRE = Date.UTC(2000, 0, 1);
@@ -28,7 +33,7 @@ const MAX_AUSENTES = 40;
 /** Intervalo mínimo entre ciclos, mesmo com enxurrada de eventos. */
 export const CICLO_MINIMO_MS = 10_000;
 const TRAVA_MS = 60_000;
-const CUSTO_POR_ATRIBUICAO = 3; // conferir conversa + contar abertas (só perto do teto) + atribuir
+const CUSTO_POR_ATRIBUICAO = 3; // conferir conversa + contar abertas na equipe (só perto do teto) + atribuir
 /** Abaixo de (teto - isto) abertas no espelho, a entrega não reconta no Pulse Direct (economiza 1 requisição). */
 const MARGEM_SEM_CONTAGEM = 6;
 const RESERVA_REQ = 20;
@@ -78,7 +83,7 @@ export class Distribuidor {
   async carregar() {
     const v = await this.estado.lerEstado();
     return {
-      config: { ...CONFIG_PADRAO, ...(v.config ?? {}), equipes: { ...(v.config?.equipes ?? {}) } },
+      config: comPadrao(v.config),
       marca: v.marca ?? null,
       reconciliacao: v.reconciliacao ?? { ultimaEm: 0, rodada: 0, emAndamento: null },
       concluidas: v.concluidas ?? { lidasEm: 0, carregadas: false, varredura: null },
@@ -119,7 +124,7 @@ export class Distribuidor {
 
   async lerConfig() {
     const { config } = await this.estado.lerEstado(['config']);
-    return { ...CONFIG_PADRAO, ...(config ?? {}), equipes: { ...(config?.equipes ?? {}) } };
+    return comPadrao(config);
   }
 
   async novoPulse(permitirAtribuir, pendentes, { permitirDevolver = false } = {}) {
@@ -492,14 +497,18 @@ export class Distribuidor {
     return m;
   }
 
-  /** Carga para decidir: o espelho, com a contagem exata vista no Pulse Direct como piso (enquanto o espelho não souber nada mais novo). */
+  /**
+   * Carga para decidir, por atendente e equipe (chaveCarga): o espelho, com a contagem exata vista no
+   * Pulse Direct como piso (enquanto o espelho não souber nada mais novo).
+   */
   cargaParaDecidir(st, cargaPorAtendente) {
     const agora = this.agora();
-    const carga = new Map([...cargaPorAtendente].map(([u, c]) => [u, c.total]));
-    for (const [u, c] of Object.entries(st.correcoes)) {
-      const espelho = carga.get(u) ?? 0;
-      if (c.ate <= agora || espelho !== c.base) delete st.correcoes[u];
-      else if (espelho < c.n) carga.set(u, c.n);
+    const carga = new Map();
+    for (const [u, c] of cargaPorAtendente) for (const [e, n] of Object.entries(c.porEquipe)) carga.set(chaveCarga(u, e || null), n);
+    for (const [chave, c] of Object.entries(st.correcoes)) {
+      const espelho = carga.get(chave) ?? 0;
+      if (c.ate <= agora || espelho !== c.base || !chave.includes('|')) delete st.correcoes[chave];
+      else if (espelho < c.n) carga.set(chave, c.n);
     }
     return carga;
   }
@@ -518,7 +527,7 @@ export class Distribuidor {
       carga: this.cargaParaDecidir(st, cargaPorAtendente),
       ultimaEntrega,
       equipesGerenciadas: gerenciadas,
-      teto: st.config.teto,
+      teto: (equipeId) => tetoDe(st.config, equipeId),
       maxPorAtendente: st.config.maxPorCiclo,
       maxTotal: fila.length,
       bloqueado: (c, u) => Boolean(st.bloqueios[`${c}|${u}`]),
@@ -579,14 +588,14 @@ export class Distribuidor {
     return n;
   }
 
-  corrigirCarga(st, userId, n, base) {
-    st.correcoes[userId] = { n, base, ate: this.agora() + CORRECAO_MS };
+  corrigirCarga(st, userId, equipeId, n, base) {
+    st.correcoes[chaveCarga(userId, equipeId)] = { n, base, ate: this.agora() + CORRECAO_MS };
   }
 
   /**
    * Distribuição ligada. Antes de CADA entrega: o ciclo continua dono da trava; a conversa continua
-   * pendente, sem dono e na mesma equipe, e a contagem exata do atendente no Pulse Direct está abaixo
-   * do teto — ambas lidas no máximo 3 s antes de atribuir; o atendente está online e na equipe numa
+   * pendente, sem dono e na mesma equipe, e a contagem exata do atendente NAQUELA equipe no Pulse Direct
+   * está abaixo do teto da equipe — ambas lidas no máximo 3 s antes de atribuir; o atendente está online e na equipe numa
    * lista de no máximo 15 s. Qualquer falha passageira encerra o lote: o próximo ciclo relê tudo.
    */
   async executar(st, pulse, decisoes, prazo, dono) {
@@ -607,7 +616,7 @@ export class Distribuidor {
       return 0;
     }
     const comNativa = new Set(st.equipes.lista.filter((e) => e.distribuicaoNativa).map((e) => e.id));
-    const cargaEspelho = async (userId) => (await this.cargaPorAtendente()).get(userId)?.total ?? 0;
+    const cargaEspelho = async (userId, equipeId) => (await this.cargaPorAtendente()).get(userId)?.porEquipe[equipeId ?? ''] ?? 0;
 
     for (const d of decisoes) {
       const base = {
@@ -649,15 +658,17 @@ export class Distribuidor {
         // Contagem exata no Pulse Direct (1 requisição) só perto do teto. Longe dele, o espelho basta:
         // ele é relido a cada ciclo, só erra para cima (conversa encerrada que ainda não saiu) e, para
         // passar do teto, o atendente teria que ganhar MARGEM_SEM_CONTAGEM conversas por fora em segundos.
-        const espelho = await cargaEspelho(d.userId);
-        const piso = st.correcoes[d.userId]?.ate > this.agora() ? st.correcoes[d.userId].n : 0;
+        const teto = tetoDe(st.config, d.equipeId);
+        const espelho = await cargaEspelho(d.userId, d.equipeId);
+        const correcao = st.correcoes[chaveCarga(d.userId, d.equipeId)];
+        const piso = correcao?.ate > this.agora() ? correcao.n : 0;
         let abertas = Math.max(espelho, piso);
-        if (abertas + MARGEM_SEM_CONTAGEM >= st.config.teto) {
-          abertas = await pulse.contarAbertas(d.userId);
-          this.corrigirCarga(st, d.userId, abertas, espelho);
+        if (abertas + MARGEM_SEM_CONTAGEM >= teto) {
+          abertas = await pulse.contarAbertasNaEquipe(d.userId, d.equipeId);
+          this.corrigirCarga(st, d.userId, d.equipeId, abertas, espelho);
         }
-        if (abertas >= st.config.teto) {
-          await ignorar(`Na conferência o atendente já tinha ${abertas} abertas.`);
+        if (abertas >= teto) {
+          await ignorar(`Na conferência o atendente já tinha ${abertas} abertas nesta equipe (teto ${teto}).`);
           continue;
         }
         // se a conferência demorou, a lista de atendentes pode ter envelhecido: relê antes de escrever
@@ -680,7 +691,7 @@ export class Distribuidor {
         }
         await pulse.atribuir(d.conversaId, d.userId);
         await this.estado.marcarAtribuida(d.conversaId, d.userId);
-        this.corrigirCarga(st, d.userId, abertas + 1, await cargaEspelho(d.userId));
+        this.corrigirCarga(st, d.userId, d.equipeId, abertas + 1, await cargaEspelho(d.userId, d.equipeId));
         await this.salvarDecisao({ ...base, cargaAntes: abertas, em: this.agora(), resultado: 'atribuido' });
         feitas++;
       } catch (e) {
@@ -734,13 +745,15 @@ export class Distribuidor {
    * O que a equalização devolveria à fila, sem mexer em nada. Só conversas PENDENTES (o atendente
    * ainda não começou); em atendimento nunca saem.
    * - atendente offline há mais de `horasOffline` (ou que não existe mais): todas as pendentes;
-   * - atendente acima do teto: as pendentes mais novas, até voltar ao teto (as mais antigas ficam com ele).
+   * - atendente acima do teto de uma equipe: as pendentes mais novas DAQUELA equipe, até voltar ao teto dela
+   *   (as mais antigas ficam com ele).
    * Fica de fora conversa de equipe sem outro atendente (voltaria para a mesma pessoa) ou que ninguém distribui.
    */
   async planoEqualizacao({ horasOffline = HORAS_OFFLINE } = {}) {
     const st = await this.carregar();
     const agora = this.agora();
     const teto = st.config.teto;
+    const tetos = Object.fromEntries(st.equipes.lista.map((e) => [e.id, tetoDe(st.config, e.id)]));
     const [abertas, atividade] = [await this.estado.abertasComDono(), await this.estado.ultimaAtividadePausas(agora)];
     const atendentes = new Map(st.atendentes.map((a) => [a.userId, a]));
     const membros = new Map();
@@ -764,17 +777,28 @@ export class Distribuidor {
       if (offlineMs >= horasOffline * 3_600_000) {
         candidatas = pendentes;
         motivo = a ? 'offline' : 'removido';
-      } else if (convs.length > teto) {
-        candidatas = pendentes.slice(-Math.min(convs.length - teto, pendentes.length));
+      } else {
+        // por equipe: conversas da equipe acima do teto dela → as pendentes mais novas da equipe
+        const porEquipe = new Map();
+        for (const c of convs) if (c.equipe_id) porEquipe.set(c.equipe_id, (porEquipe.get(c.equipe_id) ?? 0) + 1);
+        candidatas = [];
+        for (const [equipeId, n] of porEquipe) {
+          const t = tetoDe(st.config, equipeId);
+          if (n <= t) continue;
+          const daEquipe = pendentes.filter((c) => c.equipe_id === equipeId);
+          candidatas.push(...daEquipe.slice(-Math.min(n - t, daEquipe.length)));
+        }
+        if (!candidatas.length) continue;
+        candidatas.sort((x, y) => (x.criada_em ?? 0) - (y.criada_em ?? 0));
         motivo = 'acima_do_teto';
-      } else continue;
+      }
       if (!candidatas.length) continue;
       const grupo = {
         userId, atendente: a?.nome ?? 'Usuário removido', motivo, abertas: convs.length, pendentes: pendentes.length,
         offlineHoras: Number.isFinite(offlineMs) && offlineMs > 0 ? Math.floor(offlineMs / 3_600_000) : null, conversas: [],
       };
       for (const c of candidatas) {
-        const item = { conversaId: c.id, equipeId: c.equipe_id, equipe: this.nomeEquipe(st, c.equipe_id), criadaEm: c.criada_em ?? null };
+        const item = { conversaId: c.id, equipeId: c.equipe_id, equipe: this.nomeEquipe(st, c.equipe_id), criadaEm: c.criada_em ?? null, teto: tetoDe(st.config, c.equipe_id) };
         const outros = [...(membros.get(c.equipe_id) ?? [])].filter((u) => u !== userId);
         if (!outros.length) ignoradas.push({ ...item, userId, atendente: grupo.atendente, detalhe: 'única pessoa que atende a equipe' });
         else if (!distribuida(c.equipe_id)) ignoradas.push({ ...item, userId, atendente: grupo.atendente, detalhe: 'ninguém distribui esta equipe' });
@@ -783,7 +807,7 @@ export class Distribuidor {
       if (grupo.conversas.length) grupos.push(grupo);
     }
     grupos.sort((x, y) => y.conversas.length - x.conversas.length);
-    return { teto, horasOffline, geradoEm: agora, total: grupos.reduce((s, g) => s + g.conversas.length, 0), grupos, ignoradas };
+    return { teto, tetos, horasOffline, geradoEm: agora, total: grupos.reduce((s, g) => s + g.conversas.length, 0), grupos, ignoradas };
   }
 
   /**
@@ -800,7 +824,7 @@ export class Distribuidor {
     const pendentes = [];
     const pulse = await this.novoPulse(false, pendentes, { permitirDevolver: true });
     const inicioDia = inicioDoDia(this.agora(), this.fuso);
-    const textoMotivo = { offline: 'atendente offline', removido: 'usuário removido', acima_do_teto: 'atendente acima do teto' };
+    const textoMotivo = { offline: 'atendente offline', removido: 'usuário removido', acima_do_teto: 'atendente acima do teto da equipe' };
     let feitas = 0, parou = null;
     const falhas = [], mudaram = [];
     const registrar = (c, resultado, detalhe) => this.salvarDecisao({
@@ -901,11 +925,11 @@ export class Distribuidor {
       if (!Number.isInteger(n) || n < min || n > max) throw Object.assign(new Error(`${nome}: use um número inteiro entre ${min} e ${max}.`), { status: 400 });
       return n;
     };
-    if (parcial.teto !== undefined) config.teto = inteiro(parcial.teto, 1, 200, 'Teto por atendente');
+    if (parcial.teto !== undefined) config.teto = inteiro(parcial.teto, 1, 200, 'Teto padrão por atendente');
     if (parcial.maxPorCiclo !== undefined) config.maxPorCiclo = inteiro(parcial.maxPorCiclo, 1, 50, 'Máximo por atendente a cada ciclo');
     if (parcial.alertaFilaMin !== undefined) config.alertaFilaMin = inteiro(parcial.alertaFilaMin, 1, 1440, 'Alerta de fila (min)');
     await this.estado.gravarEstado({ config }, this.agora());
-    await this.log.info('configuracao', `${ator} alterou a configuração: teto ${config.teto}, até ${config.maxPorCiclo} por atendente a cada ciclo, alerta de fila em ${config.alertaFilaMin} min.`);
+    await this.log.info('configuracao', `${ator} alterou a configuração: teto padrão ${config.teto} (equipes sem teto próprio), até ${config.maxPorCiclo} por atendente a cada ciclo, alerta de fila em ${config.alertaFilaMin} min.`);
     return config;
   }
 
@@ -915,8 +939,16 @@ export class Distribuidor {
     return pulse.listarEquipes();
   }
 
-  /** Configurar equipe: nome e distribuição do próprio Pulse Direct (escrevem no Pulse) e inclusão na distribuição automática (local). */
-  async configurarEquipe(equipeId, { nome, distribuicaoNativa, incluir }, ator) {
+  /**
+   * Configurar equipe: nome e distribuição do próprio Pulse Direct (escrevem no Pulse), inclusão na
+   * distribuição automática e teto por atendente na equipe (locais).
+   */
+  async configurarEquipe(equipeId, { nome, distribuicaoNativa, incluir, teto }, ator) {
+    if (teto !== undefined && teto !== null) {
+      const n = Number(teto);
+      if (!Number.isInteger(n) || n < 1 || n > 200) throw Object.assign(new Error('Teto da equipe: use um número inteiro entre 1 e 200.'), { status: 400 });
+      teto = n;
+    }
     const pendentes = [];
     const pulse = await this.novoPulse(false, pendentes);
     try {
@@ -936,6 +968,16 @@ export class Distribuidor {
         if (mudancas.nome) partes.push(`renomeou para "${mudancas.nome}"`);
         if ('distribuicaoNativa' in mudancas) partes.push(`${mudancas.distribuicaoNativa ? 'ligou' : 'desligou'} a distribuição do próprio Pulse Direct`);
         await this.log.info('gestao_equipe', `${ator} configurou a equipe ${equipe.nome}: ${partes.join(' e ')}.`, { equipeId });
+      }
+      if (typeof teto === 'number') {
+        const config = await this.lerConfig();
+        const antes = tetoDe(config, equipeId);
+        config.tetos[equipeId] = teto;
+        await this.estado.gravarEstado({ config }, this.agora());
+        if (antes !== teto) {
+          await this.log.info('gestao_equipe', `${ator} mudou o teto da equipe ${mudancas.nome ?? equipe.nome}: até ${teto} conversas abertas por atendente nela (era ${antes}).`, { equipeId });
+          mudancas.teto = teto;
+        }
       }
       if (typeof incluir === 'boolean') {
         const config = await this.lerConfig();
@@ -1058,6 +1100,10 @@ export class Distribuidor {
     ];
     const concluidas = new Map(concluidasLinhas.map((r) => [r.user_id, r.n]));
     const teto = st.config.teto;
+    const tetoEq = (id) => tetoDe(st.config, id);
+    // vagas de um atendente = soma, nas equipes dele, de (teto da equipe - abertas dele nela)
+    const vagasDe = (a) => a.equipes.reduce((s, id) => s + Math.max(0, tetoEq(id) - (cargaPorAtendente.get(a.userId)?.porEquipe[id] ?? 0)), 0);
+    const acimaDoTeto = (a) => Object.entries(cargaPorAtendente.get(a.userId)?.porEquipe ?? {}).some(([id, n]) => id && n > tetoEq(id));
     const atendentes = st.atendentes
       .filter((a) => a.equipes.length || cargaPorAtendente.has(a.userId) || concluidas.has(a.userId))
       .map((a) => {
@@ -1072,9 +1118,11 @@ export class Distribuidor {
           pendentes: c.pendentes,
           emAtendimento: c.emAtendimento,
           porEquipe: Object.entries(c.porEquipe)
-            .map(([id, n]) => ({ id: id || null, nome: this.nomeEquipe(st, id || null), n, membro: a.equipes.includes(id) }))
+            .map(([id, n]) => ({ id: id || null, nome: this.nomeEquipe(st, id || null), n, teto: id ? tetoEq(id) : null, membro: a.equipes.includes(id) }))
             .sort((x, y) => y.n - x.n),
-          vagas: Math.max(0, teto - c.total),
+          vagas: vagasDe(a),
+          capacidade: a.equipes.reduce((s, id) => s + tetoEq(id), 0),
+          acimaDoTeto: acimaDoTeto(a),
           concluidasHoje: concluidas.get(a.userId) ?? 0,
         };
       });
@@ -1098,7 +1146,9 @@ export class Distribuidor {
       return {
         id: e.id, nome: e.nome, distribuicaoNativa: e.distribuicaoNativa, incluida, gerenciada: gerenciadas.has(e.id), quemDistribui: quem,
         aguardando: daEquipe.length, maisAntigaEm: maisAntiga, atendentes: membros.length, online: online.length,
-        vagasLivres: online.reduce((s, a) => s + Math.max(0, teto - (cargaPorAtendente.get(a.userId)?.total ?? 0)), 0),
+        teto: tetoEq(e.id),
+        tetoProprio: st.config.tetos[e.id] !== undefined,
+        vagasLivres: online.reduce((s, a) => s + Math.max(0, tetoEq(e.id) - (cargaPorAtendente.get(a.userId)?.porEquipe[e.id] ?? 0)), 0),
         semVaga, alerta,
       };
     });
@@ -1124,8 +1174,8 @@ export class Distribuidor {
         abertasComAtendentes: [...cargaPorAtendente.values()].reduce((s, c) => s + c.total, 0),
         naFila: equipes.filter((e) => e.quemDistribui !== 'ninguem').reduce((s, e) => s + e.aguardando, 0),
         concluidasHoje: [...concluidas.values()].reduce((s, n) => s + n, 0),
-        onlineAcimaDoTeto: online.filter((a) => (cargaPorAtendente.get(a.userId)?.total ?? 0) > teto).length,
-        vagasLivresOnline: online.reduce((s, a) => s + Math.max(0, teto - (cargaPorAtendente.get(a.userId)?.total ?? 0)), 0),
+        onlineAcimaDoTeto: online.filter(acimaDoTeto).length,
+        vagasLivresOnline: online.reduce((s, a) => s + vagasDe(a), 0),
         equipesIncluidas: equipes.filter((e) => e.incluida).length,
       },
       atendentes,
